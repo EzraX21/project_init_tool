@@ -1,0 +1,18 @@
+[package]
+name = "project-init-tool"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "交互式多语言项目脚手架工具"
+keywords = ["cli", "scaffold", "project", "init"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+inquire = "0.9"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
