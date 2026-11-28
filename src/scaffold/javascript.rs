@@ -1,16 +1,18 @@
-//! JavaScript / TypeScript 脚手架：内置 ESM 模板。
+//! JavaScript / TypeScript 脚手架：内置 ESM 模板，包管理器只影响安装与运行命令。
 
+use crate::config::JsPm;
 use crate::exec::GeneratedFile;
 use crate::lang::Language;
 use crate::scaffold::{ProjectCtx, Scaffolder};
 
 pub struct JavaScript {
     typescript: bool,
+    pm: JsPm,
 }
 
 impl JavaScript {
-    pub fn new(typescript: bool) -> Self {
-        Self { typescript }
+    pub fn new(typescript: bool, pm: JsPm) -> Self {
+        Self { typescript, pm }
     }
 }
 
@@ -89,6 +91,10 @@ impl Scaffolder for JavaScript {
         }
     }
 
+    fn package_manager(&self) -> Option<&'static str> {
+        Some(self.pm.id())
+    }
+
     fn files(&self, ctx: &ProjectCtx) -> Vec<GeneratedFile> {
         let package_name = ctx.kebab();
         if self.typescript {
@@ -118,12 +124,12 @@ impl Scaffolder for JavaScript {
     fn next_steps(&self, _ctx: &ProjectCtx) -> Vec<String> {
         if self.typescript {
             vec![
-                "npm install".to_string(),
-                "npm run build".to_string(),
-                "npm start".to_string(),
+                self.pm.install(),
+                self.pm.run("build"),
+                self.pm.run("start"),
             ]
         } else {
-            vec!["npm start".to_string()]
+            vec![self.pm.run("start")]
         }
     }
 }

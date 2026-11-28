@@ -7,10 +7,15 @@ description = "交互式多语言项目脚手架工具"
 keywords = ["cli", "scaffold", "project", "init"]
 categories = ["command-line-utilities", "development-tools"]
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 inquire = "0.9"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
 
 [profile.release]
 lto = true

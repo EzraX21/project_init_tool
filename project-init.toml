@@ -1,0 +1,12 @@
+# project-init-tool 项目级配置
+#
+# 优先级：内置默认值 < 用户配置 < 本文件 < 命令行 --pm
+# 可选值：
+#   python     = "uv" | "poetry" | "pdm"
+#   java       = "gradle" | "maven"
+#   javascript = "pnpm" | "npm" | "yarn" | "bun"   # 同时作用于 JavaScript 和 TypeScript
+
+[package_managers]
+python = "uv"
+java = "gradle"
+javascript = "pnpm"

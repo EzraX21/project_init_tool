@@ -12,6 +12,7 @@ use std::fs;
 
 use anyhow::Result;
 
+use crate::config::Settings;
 use crate::exec::{Command, Executor, GeneratedFile, Outcome};
 use crate::lang::Language;
 use crate::name;
@@ -74,16 +75,21 @@ pub trait Scaffolder {
     fn next_steps(&self, _ctx: &ProjectCtx) -> Vec<String> {
         Vec::new()
     }
+
+    /// 使用的包管理器展示名；`None` 表示该语言没有可选项。
+    fn package_manager(&self) -> Option<&'static str> {
+        None
+    }
 }
 
-fn scaffolder(language: Language) -> Box<dyn Scaffolder> {
+fn scaffolder(language: Language, settings: &Settings) -> Box<dyn Scaffolder> {
     match language {
-        Language::Python => Box::new(python::Python),
+        Language::Python => Box::new(python::Python::new(settings.python)),
         Language::Rust => Box::new(rust::Rust),
         Language::Go => Box::new(go::Go),
-        Language::Java => Box::new(java::Java),
-        Language::JavaScript => Box::new(javascript::JavaScript::new(false)),
-        Language::TypeScript => Box::new(javascript::JavaScript::new(true)),
+        Language::Java => Box::new(java::Java::new(settings.java)),
+        Language::JavaScript => Box::new(javascript::JavaScript::new(false, settings.javascript)),
+        Language::TypeScript => Box::new(javascript::JavaScript::new(true, settings.javascript)),
         Language::CSharp => Box::new(csharp::CSharp),
     }
 }
@@ -91,6 +97,7 @@ fn scaffolder(language: Language) -> Box<dyn Scaffolder> {
 /// 单个技术栈的计划。
 pub struct LangPlan {
     pub language: Language,
+    pub package_manager: Option<&'static str>,
     pub commands: Vec<Command>,
     pub files: Vec<GeneratedFile>,
     pub next_steps: Vec<String>,
@@ -125,13 +132,18 @@ impl Plan {
 const BASE_GITIGNORE: &[&str] = &[".DS_Store", "Thumbs.db", "*.log"];
 
 /// 根据技术栈构建创建计划（不触碰文件系统）。
-pub fn build_plan(ctx: &ProjectCtx, languages: &[Language], with_git: bool) -> Plan {
+pub fn build_plan(
+    ctx: &ProjectCtx,
+    languages: &[Language],
+    with_git: bool,
+    settings: &Settings,
+) -> Plan {
     let mut lang_plans = Vec::with_capacity(languages.len());
     let mut gitignore: Vec<String> = BASE_GITIGNORE.iter().map(|s| s.to_string()).collect();
     let mut seen: HashSet<String> = gitignore.iter().cloned().collect();
 
     for &requested in languages {
-        let scaffolder = scaffolder(requested);
+        let scaffolder = scaffolder(requested, settings);
         let language = scaffolder.language();
         for entry in scaffolder.gitignore() {
             if seen.insert((*entry).to_string()) {
@@ -140,6 +152,7 @@ pub fn build_plan(ctx: &ProjectCtx, languages: &[Language], with_git: bool) -> P
         }
         lang_plans.push(LangPlan {
             language,
+            package_manager: scaffolder.package_manager(),
             commands: scaffolder.commands(ctx),
             files: scaffolder.files(ctx),
             next_steps: scaffolder.next_steps(ctx),
@@ -178,7 +191,14 @@ fn render_readme(ctx: &ProjectCtx, langs: &[LangPlan]) -> String {
 
     out.push_str("## 技术栈\n\n");
     for plan in langs {
-        out.push_str(&format!("- {}\n", plan.language.label()));
+        match plan.package_manager {
+            Some(package_manager) => out.push_str(&format!(
+                "- {}（{}）\n",
+                plan.language.label(),
+                package_manager
+            )),
+            None => out.push_str(&format!("- {}\n", plan.language.label())),
+        }
     }
     out.push('\n');
 
@@ -352,13 +372,26 @@ fn print_errors(step: &StepResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{JavaPm, JsPm, PythonPm, Settings};
 
     fn ctx() -> ProjectCtx {
         ProjectCtx::new("my_app", "/tmp/my_app")
     }
 
     fn plan(languages: &[Language]) -> Plan {
-        build_plan(&ctx(), languages, false)
+        build_plan(&ctx(), languages, false, &Settings::default())
+    }
+
+    fn plan_with(languages: &[Language], settings: &Settings) -> Plan {
+        build_plan(&ctx(), languages, false, settings)
+    }
+
+    fn paths(plan: &Plan) -> Vec<String> {
+        plan.langs[0]
+            .files
+            .iter()
+            .map(|file| file.path.to_string_lossy().to_string())
+            .collect()
     }
 
     #[test]
@@ -374,11 +407,7 @@ mod tests {
     #[test]
     fn plan_for_java_generates_three_files() {
         let plan = plan(&[Language::Java]);
-        let paths: Vec<_> = plan.langs[0]
-            .files
-            .iter()
-            .map(|file| file.path.to_string_lossy().to_string())
-            .collect();
+        let paths = paths(&plan);
         assert!(paths.contains(&"settings.gradle.kts".to_string()));
         assert!(paths.contains(&"build.gradle.kts".to_string()));
         assert!(
@@ -386,16 +415,81 @@ mod tests {
                 .iter()
                 .any(|path| path.ends_with("src/main/java/my_app/Main.java"))
         );
+        assert_eq!(plan.langs[0].package_manager, Some("Gradle"));
+    }
+
+    #[test]
+    fn java_maven_plan_generates_pom() {
+        let settings = Settings {
+            java: JavaPm::Maven,
+            ..Settings::default()
+        };
+        let plan = plan_with(&[Language::Java], &settings);
+        let paths = paths(&plan);
+        assert!(paths.contains(&"pom.xml".to_string()));
+        assert!(!paths.contains(&"build.gradle.kts".to_string()));
+        let pom = plan.langs[0]
+            .files
+            .iter()
+            .find(|file| file.path == std::path::Path::new("pom.xml"))
+            .unwrap();
+        assert!(pom.content.contains("<mainClass>my_app.Main</mainClass>"));
+        assert!(
+            plan.langs[0]
+                .next_steps
+                .iter()
+                .any(|step| step.contains("mvn compile exec:java"))
+        );
+        assert_eq!(plan.langs[0].package_manager, Some("Maven"));
+    }
+
+    #[test]
+    fn python_poetry_plan_uses_template_without_uv() {
+        let settings = Settings {
+            python: PythonPm::Poetry,
+            ..Settings::default()
+        };
+        let plan = plan_with(&[Language::Python], &settings);
+        assert!(plan.langs[0].commands.is_empty());
+        let paths = paths(&plan);
+        assert!(paths.contains(&"pyproject.toml".to_string()));
+        assert!(paths.contains(&"main.py".to_string()));
+        let pyproject = plan.langs[0]
+            .files
+            .iter()
+            .find(|file| file.path == std::path::Path::new("pyproject.toml"))
+            .unwrap();
+        assert!(pyproject.content.contains("[tool.poetry]"));
+        assert_eq!(plan.langs[0].package_manager, Some("Poetry"));
+        assert!(
+            plan.langs[0]
+                .next_steps
+                .iter()
+                .any(|step| step == "poetry install")
+        );
+    }
+
+    #[test]
+    fn python_pdm_plan_uses_project_table() {
+        let settings = Settings {
+            python: PythonPm::Pdm,
+            ..Settings::default()
+        };
+        let plan = plan_with(&[Language::Python], &settings);
+        let pyproject = plan.langs[0]
+            .files
+            .iter()
+            .find(|file| file.path == std::path::Path::new("pyproject.toml"))
+            .unwrap();
+        assert!(pyproject.content.contains("[project]"));
+        assert!(pyproject.content.contains("distribution = false"));
+        assert_eq!(plan.langs[0].package_manager, Some("PDM"));
     }
 
     #[test]
     fn plan_for_typescript_includes_tsconfig_and_typescript_dep() {
         let plan = plan(&[Language::TypeScript]);
-        let names: Vec<_> = plan.langs[0]
-            .files
-            .iter()
-            .map(|file| file.path.to_string_lossy().to_string())
-            .collect();
+        let names = paths(&plan);
         assert!(names.contains(&"tsconfig.json".to_string()));
         let package = plan.langs[0]
             .files
@@ -403,6 +497,36 @@ mod tests {
             .find(|file| file.path == std::path::Path::new("package.json"))
             .unwrap();
         assert!(package.content.contains("typescript"));
+    }
+
+    #[test]
+    fn typescript_uses_selected_package_manager_commands() {
+        let settings = Settings {
+            javascript: JsPm::Npm,
+            ..Settings::default()
+        };
+        let plan = plan_with(&[Language::TypeScript], &settings);
+        assert_eq!(plan.langs[0].package_manager, Some("npm"));
+        assert_eq!(
+            plan.langs[0].next_steps,
+            vec!["npm install", "npm run build", "npm start"]
+        );
+    }
+
+    #[test]
+    fn javascript_default_step_uses_pnpm() {
+        let plan = plan(&[Language::JavaScript]);
+        assert_eq!(plan.langs[0].next_steps, vec!["pnpm start"]);
+    }
+
+    #[test]
+    fn readme_lists_package_manager() {
+        let settings = Settings {
+            python: PythonPm::Poetry,
+            ..Settings::default()
+        };
+        let plan = plan_with(&[Language::Python], &settings);
+        assert!(plan.readme.content.contains("Python（Poetry）"));
     }
 
     #[test]
@@ -419,7 +543,7 @@ mod tests {
 
     #[test]
     fn plan_includes_git_init_when_requested() {
-        let plan = build_plan(&ctx(), &[Language::Go], true);
+        let plan = build_plan(&ctx(), &[Language::Go], true, &Settings::default());
         assert_eq!(plan.global_commands.len(), 1);
         assert!(plan.global_commands[0].display().contains("git init"));
     }

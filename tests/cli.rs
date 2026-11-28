@@ -36,6 +36,7 @@ fn run(dir: &Path, args: &[&str]) -> Output {
     Command::new(bin())
         .args(args)
         .current_dir(dir)
+        .env("XDG_CONFIG_HOME", dir.join(".xdg-config"))
         .output()
         .expect("无法启动 project-init-tool")
 }
@@ -243,4 +244,227 @@ fn js_and_ts_are_mutually_exclusive() {
     assert!(!output.status.success());
     assert!(stderr(&output).contains("只能选择其一"));
     assert!(!dir.path().join("demo").exists());
+}
+
+fn write_project_config(dir: &Path, content: &str) {
+    fs::write(dir.join("project-init.toml"), content).unwrap();
+}
+
+#[test]
+fn show_config_prints_defaults() {
+    let dir = TestDir::new("show-config");
+    let output = run(dir.path(), &["--show-config"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("uv"));
+    assert!(text.contains("gradle"));
+    assert!(text.contains("pnpm"));
+    assert!(text.contains("默认"));
+}
+
+#[test]
+fn init_config_writes_user_file_and_requires_force_to_overwrite() {
+    let dir = TestDir::new("init-config");
+    let output = run(dir.path(), &["--init-config"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let path = dir.path().join(".xdg-config/project-init-tool/config.toml");
+    let content = fs::read_to_string(&path).unwrap();
+    assert!(content.contains("python = \"uv\""));
+    assert!(content.contains("javascript = \"pnpm\""));
+
+    let again = run(dir.path(), &["--init-config"]);
+    assert!(!again.status.success());
+    assert!(stderr(&again).contains("--force"));
+
+    let forced = run(dir.path(), &["--init-config", "--force"]);
+    assert!(forced.status.success(), "stderr: {}", stderr(&forced));
+}
+
+#[test]
+fn project_config_selects_maven() {
+    let dir = TestDir::new("project-config-maven");
+    write_project_config(dir.path(), "[package_managers]\njava = \"maven\"\n");
+
+    let output = run(dir.path(), &["-n", "demo", "-l", "java", "--yes"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let root = dir.path().join("demo");
+    assert!(root.join("pom.xml").exists());
+    assert!(!root.join("build.gradle.kts").exists());
+}
+
+#[test]
+fn cli_pm_overrides_project_config() {
+    let dir = TestDir::new("cli-overrides-config");
+    write_project_config(dir.path(), "[package_managers]\njava = \"maven\"\n");
+
+    let output = run(
+        dir.path(),
+        &["-n", "demo", "-l", "java", "--pm", "java=gradle", "--yes"],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let root = dir.path().join("demo");
+    assert!(root.join("build.gradle.kts").exists());
+    assert!(!root.join("pom.xml").exists());
+}
+
+#[test]
+fn no_config_ignores_project_config() {
+    let dir = TestDir::new("no-config");
+    write_project_config(dir.path(), "[package_managers]\njava = \"maven\"\n");
+
+    let output = run(
+        dir.path(),
+        &["-n", "demo", "-l", "java", "--no-config", "--yes"],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(dir.path().join("demo/build.gradle.kts").exists());
+}
+
+#[test]
+fn explicit_config_file_is_used() {
+    let dir = TestDir::new("explicit-config");
+    let config = dir.path().join("custom.toml");
+    fs::write(&config, "[package_managers]\njava = \"maven\"\n").unwrap();
+
+    let output = run(
+        dir.path(),
+        &[
+            "-n",
+            "demo",
+            "-l",
+            "java",
+            "--config",
+            config.to_str().unwrap(),
+            "--yes",
+        ],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(dir.path().join("demo/pom.xml").exists());
+}
+
+#[test]
+fn missing_explicit_config_is_rejected() {
+    let dir = TestDir::new("explicit-config-missing");
+    let output = run(
+        dir.path(),
+        &[
+            "-n",
+            "demo",
+            "-l",
+            "java",
+            "--config",
+            "does-not-exist.toml",
+            "--yes",
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("无法读取配置文件"));
+}
+
+#[test]
+fn python_poetry_generates_template_files() {
+    let dir = TestDir::new("python-poetry");
+    let output = run(
+        dir.path(),
+        &[
+            "-n",
+            "demo",
+            "-l",
+            "python",
+            "--pm",
+            "python=poetry",
+            "--yes",
+        ],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("[Python · Poetry]"));
+
+    let root = dir.path().join("demo");
+    let pyproject = fs::read_to_string(root.join("pyproject.toml")).unwrap();
+    assert!(pyproject.contains("[tool.poetry]"));
+    assert!(root.join("main.py").exists());
+}
+
+#[test]
+fn javascript_npm_is_reflected_in_readme() {
+    let dir = TestDir::new("ts-npm");
+    let output = run(
+        dir.path(),
+        &["-n", "demo", "-l", "ts", "--pm", "js=npm", "--yes"],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("[TypeScript · npm]"));
+
+    let readme = fs::read_to_string(dir.path().join("demo/README.md")).unwrap();
+    assert!(readme.contains("npm install"));
+    assert!(readme.contains("npm run build"));
+}
+
+#[test]
+fn invalid_pm_value_is_rejected() {
+    let dir = TestDir::new("bad-pm");
+    let output = run(
+        dir.path(),
+        &["-n", "demo", "-l", "java", "--pm", "java=cargo", "--yes"],
+    );
+    assert!(!output.status.success());
+    let text = stderr(&output);
+    assert!(text.contains("不支持的 Java 构建工具"), "{text}");
+    assert!(text.contains("maven"), "{text}");
+}
+
+#[test]
+fn unknown_pm_language_is_rejected() {
+    let dir = TestDir::new("bad-pm-lang");
+    let output = run(
+        dir.path(),
+        &["-n", "demo", "-l", "rust", "--pm", "rust=cargo", "--yes"],
+    );
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("未知的语言"));
+}
+
+#[test]
+fn user_config_is_loaded_from_xdg() {
+    let dir = TestDir::new("user-config");
+    let path = dir.path().join(".xdg-config/project-init-tool/config.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "[package_managers]\njava = \"maven\"\n").unwrap();
+
+    let output = run(dir.path(), &["-n", "demo", "-l", "java", "--yes"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(dir.path().join("demo/pom.xml").exists());
+}
+
+#[test]
+fn project_config_overrides_user_config() {
+    let dir = TestDir::new("project-over-user");
+    let user = dir.path().join(".xdg-config/project-init-tool/config.toml");
+    fs::create_dir_all(user.parent().unwrap()).unwrap();
+    fs::write(&user, "[package_managers]\njava = \"maven\"\n").unwrap();
+    write_project_config(dir.path(), "[package_managers]\njava = \"gradle\"\n");
+
+    let output = run(dir.path(), &["-n", "demo", "-l", "java", "--yes"]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(dir.path().join("demo/build.gradle.kts").exists());
+    assert!(!dir.path().join("demo/pom.xml").exists());
+}
+
+#[test]
+fn show_config_marks_explicit_file() {
+    let dir = TestDir::new("show-explicit");
+    let config = dir.path().join("custom.toml");
+    fs::write(&config, "[package_managers]\njava = \"maven\"\n").unwrap();
+
+    let output = run(
+        dir.path(),
+        &["--show-config", "--config", config.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("显式指定"));
+    assert!(text.contains("maven"));
 }

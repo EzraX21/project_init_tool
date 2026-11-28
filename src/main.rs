@@ -1,6 +1,7 @@
 //! project-init-tool：交互式多语言项目脚手架。
 
 mod cli;
+mod config;
 mod exec;
 mod lang;
 mod name;
@@ -13,6 +14,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow, bail};
+
 use clap::Parser;
 
 use crate::cli::Args;
@@ -21,6 +23,7 @@ use crate::lang::Language;
 use crate::scaffold::{Plan, ProjectCtx, Report};
 
 fn main() -> ExitCode {
+    reset_sigpipe();
     match run() {
         Ok(code) => code,
         Err(err) => {
@@ -34,6 +37,21 @@ fn main() -> ExitCode {
     }
 }
 
+/// 恢复 SIGPIPE 的默认行为。
+///
+/// Rust 默认忽略 SIGPIPE，导致 `--help | head` 这类管道被下游关闭时
+/// `println!` 触发 broken pipe panic；恢复默认处理后进程会安静退出。
+#[cfg(unix)]
+fn reset_sigpipe() {
+    // SAFETY: 只在启动时把 SIGPIPE 恢复为系统默认处理，不涉及内存。
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+#[cfg(not(unix))]
+fn reset_sigpipe() {}
+
 fn run() -> Result<ExitCode> {
     let args = Args::parse();
 
@@ -42,12 +60,26 @@ fn run() -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    if args.init_config {
+        let path = config::init_user_config(args.force)?;
+        println!("已写入默认配置：{}", path.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let cwd = std::env::current_dir().context("无法读取当前工作目录")?;
+    let overrides = config::parse_overrides(&args.pm)?;
+    let loaded = config::load(args.config.as_deref(), &cwd, args.no_config, &overrides)?;
+
+    if args.show_config {
+        config::print_report(&loaded, &cwd);
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
 
     let name = resolve_name(&args, interactive)?;
     let languages = resolve_languages(&args, interactive)?;
 
-    let cwd = std::env::current_dir().context("无法读取当前工作目录")?;
     let base = match &args.dir {
         Some(dir) if dir.is_absolute() => dir.clone(),
         Some(dir) => cwd.join(dir),
@@ -58,7 +90,7 @@ fn run() -> Result<ExitCode> {
     check_target(&args, &root, interactive)?;
 
     let ctx = ProjectCtx::new(name, root);
-    let plan = scaffold::build_plan(&ctx, &languages, args.git);
+    let plan = scaffold::build_plan(&ctx, &languages, args.git, &loaded.settings);
 
     print_plan(&ctx, &plan, args.dry_run);
 
@@ -196,7 +228,13 @@ fn print_plan(ctx: &ProjectCtx, plan: &Plan, dry_run: bool) {
         println!("  （未选择技术栈，仅创建基础文件）");
     }
     for lang_plan in &plan.langs {
-        println!("  [{}]", lang_plan.language.label());
+        let title = match lang_plan.package_manager {
+            Some(package_manager) => {
+                format!("{} · {}", lang_plan.language.label(), package_manager)
+            }
+            None => lang_plan.language.label().to_string(),
+        };
+        println!("  [{title}]");
         for command in &lang_plan.commands {
             println!("      → {}", command.display());
         }
@@ -266,6 +304,8 @@ fn print_languages() {
     }
     println!();
     println!("--lang 可重复或用逗号分隔，例如：-l rust,go");
+    println!("内置默认包管理器：python=uv、java=gradle、javascript=pnpm");
+    println!("用 --show-config 查看当前生效配置，--pm 临时覆盖。");
 }
 
 fn shell_quote(value: &str) -> String {

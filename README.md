@@ -1,11 +1,16 @@
 # project-init-tool
 
-交互式多语言项目脚手架工具。用 Rust 重写了原先的 Python 版本，支持一次选择多种技术栈，在同一个项目目录里生成对应的骨架。
+交互式多语言项目脚手架工具。用 Rust 重写了原先的 Python 版本，支持一次选择多种技术栈，在同一个项目目录里生成对应的骨架。每种语言默认使用最现代的包管理器（对标 cargo 的一体化体验），也可以按项目或按次切换。
 
 ```text
 $ project-init-tool
 ? 请输入您的项目名称： my_app
-? 项目技术栈（空格选择，回车确认）： Rust、Go
+? 项目技术栈（空格选择，回车确认）： Python、Rust
+...
+  [Python · uv]
+      → uv init --name my_app --vcs none --no-readme .
+  [Rust]
+      → cargo init --name my_app --vcs none .
 ...
 ✔ 创建完成：/home/you/my_app
 ```
@@ -14,7 +19,8 @@ $ project-init-tool
 
 - **交互式创建**：项目名称、技术栈多选、创建前确认，全部中文提示。
 - **非交互式创建**：`-n` / `-l` / `--dir` / `--yes`，适合脚本和 CI。
-- **官方工具优先**：Python 调用 `uv init`，Rust 调用 `cargo init`，Go 调用 `go mod init`，C# 调用 `dotnet new console`；Java / JavaScript / TypeScript 使用内置模板。
+- **包管理器可选**：默认 Python→uv、Java→Gradle、JavaScript/TypeScript→pnpm；可用 `--pm` 临时覆盖，或写进配置文件长期生效。
+- **官方工具优先**：Python 用 `uv init`，Rust 用 `cargo init`，Go 用 `go mod init`，C# 用 `dotnet new console`；Java、JavaScript/TypeScript 以及 Poetry/PDM 使用内置模板。
 - **失败可恢复**：某个技术栈初始化失败（例如没装工具链）不会中断其他技术栈，结束时汇总并以非 0 退出。
 - **不破坏已有内容**：目标目录非空时默认拒绝；`--force` 继续，但已存在的文件一律跳过，`.gitignore` 采用合并而不是覆盖。
 - **预演**：`--dry-run` 只打印计划，不写文件、不执行命令。
@@ -42,15 +48,15 @@ project-init-tool
 
 1. 输入项目名称（默认 `test`，按回车接受默认值）。
 2. 用空格勾选技术栈，回车确认；勾选「JavaScript/TypeScript」后会再询问具体是 JS 还是 TS。
-3. 查看创建计划，确认后执行。
+3. 查看创建计划（会标出每个技术栈使用的包管理器），确认后执行。
 
 按 `Esc` 或 `Ctrl+C` 取消，退出码为 `130`。
 
 ### 非交互式
 
 ```bash
-# 在 ./my_app 下同时生成 Rust 和 Go 项目
-project-init-tool -n my_app -l rust,go --yes
+# 在 ./my_app 下同时生成 Python 和 Rust 项目
+project-init-tool -n my_app -l python,rust --yes
 
 # 在指定父目录下创建
 project-init-tool -n web -l ts --dir ~/Projects --yes
@@ -68,21 +74,95 @@ project-init-tool -n demo -l java --force
 project-init-tool -n app -l rust -l java -l java   # 重复项自动去重
 ```
 
+### 切换包管理器
+
+```bash
+# 这一次用 Maven 而不是 Gradle
+project-init-tool -n api -l java --pm java=maven --yes
+
+# 这一次用 Poetry 而不是 uv
+project-init-tool -n svc -l python --pm python=poetry --yes
+
+# 一次覆盖多个语言
+project-init-tool -n full -l python,java,ts --pm python=pdm,java=maven,js=npm --yes
+
+# 用指定配置文件（不再读取默认位置）
+project-init-tool --config ./ci.toml -n api -l java --yes
+
+# 忽略所有配置文件
+project-init-tool --no-config -n api -l java --yes
+```
+
+## 包管理器
+
+| 技术栈 | 默认 | 可选 | 生成差异 |
+| --- | --- | --- | --- |
+| Python | `uv` | `poetry`、`pdm` | uv 调用官方 `uv init`；Poetry/PDM 生成对应的 `pyproject.toml` + `main.py` |
+| Java | `gradle` | `maven` | Gradle 生成 `build.gradle.kts`，Maven 生成 `pom.xml` |
+| JavaScript / TypeScript | `pnpm` | `npm`、`yarn`、`bun` | `package.json` 与源码相同，只有安装/运行命令不同 |
+| Rust | `cargo` | — | — |
+| Go | `go modules` | — | — |
+| C# | `dotnet` (NuGet) | — | — |
+
+默认值的选取标准是“一个工具负责依赖、构建、运行”，与 cargo 的体验对齐。JavaScript 和 TypeScript 共用同一个 `javascript` 配置项。
+
+### 配置文件
+
+两个位置，后者覆盖前者：
+
+| 位置 | 用途 |
+| --- | --- |
+| `$XDG_CONFIG_HOME/project-init-tool/config.toml`（通常是 `~/.config/project-init-tool/config.toml`） | 用户级默认 |
+| `./project-init.toml` | 当前目录的项目级默认 |
+
+优先级从低到高：**内置默认值 → 用户配置 → 项目配置 → `--pm`**。显式传 `--config <FILE>` 时只读该文件（不再读上面两个位置）；`--no-config` 则完全忽略配置文件，只用默认值和 `--pm`。
+
+配置文件格式：
+
+```toml
+[package_managers]
+python = "uv"          # uv | poetry | pdm
+java = "gradle"        # gradle | maven
+javascript = "pnpm"    # pnpm | npm | yarn | bun（同时作用于 JavaScript 和 TypeScript）
+```
+
+未写的键沿用上一级的值。生成一份带注释的默认配置：
+
+```bash
+project-init-tool --init-config          # 写入用户配置目录
+project-init-tool --init-config --force   # 覆盖已存在的文件
+```
+
+查看当前生效的配置、命中来源和实际读取的文件：
+
+```text
+$ project-init-tool --show-config
+包管理器：
+  python      uv       默认
+  java        maven    配置文件 /home/you/.config/project-init-tool/config.toml
+  javascript  pnpm     默认
+...
+```
+
+配置文件写错（未知键、非法值、TOML 语法错误）会指出文件路径并退出，不会带着错误配置继续执行。
+
 ## 支持的技术栈
 
-| 技术栈 | 生成方式 | 需要 | 主要产物 |
+| 技术栈 | 默认生成方式 | 需要 | 主要产物 |
 | --- | --- | --- | --- |
 | Python | `uv init --name <name> --vcs none --no-readme .` | [uv](https://docs.astral.sh/uv/) | `pyproject.toml`、`.python-version`、`src/<module>/__init__.py` |
+| Python（poetry/pdm） | 内置模板 | Poetry 2+ / PDM 2+ | `pyproject.toml`、`main.py` |
 | Rust | `cargo init --name <name> --vcs none .` | Rust 工具链 | `Cargo.toml`、`src/main.rs` |
 | Go | `go mod init <name>` + 内置 `main.go` | Go | `go.mod`、`main.go` |
-| Java | 内置 Gradle（Kotlin DSL）模板 | Gradle 8+、JDK 17+ | `settings.gradle.kts`、`build.gradle.kts`、`src/main/java/<pkg>/Main.java` |
+| Java（Gradle） | 内置 Gradle Kotlin DSL 模板 | Gradle 8+、JDK 17+ | `settings.gradle.kts`、`build.gradle.kts`、`src/main/java/<pkg>/Main.java` |
+| Java（Maven） | 内置 Maven 模板 | Maven 3.9+、JDK 17+ | `pom.xml`、`src/main/java/<pkg>/Main.java` |
 | JavaScript | 内置 ESM 模板 | Node.js 20+ | `package.json`、`src/index.js` |
 | TypeScript | 内置 ESM + tsc 模板 | Node.js 20+ | `package.json`、`tsconfig.json`、`src/index.ts` |
 | C# | `dotnet new console --name <PascalName> --output .` | .NET SDK | `<PascalName>.csproj`、`Program.cs` |
 
 无论选择哪些技术栈，还会生成：
 
-- `README.md`：项目说明 + 各技术栈的快速开始命令（已存在则不覆盖）。
+- `README.md`：项目说明 + 各技术栈（含包管理器）的快速开始命令（已存在则不覆盖）。
 - `.gitignore`：基础条目 + 所选技术栈的条目（与已有文件合并、去重）。
 - `--git` 时额外执行 `git init`。
 
@@ -94,20 +174,27 @@ project-init-tool -n app -l rust -l java -l java   # 重复项自动去重
 Usage: project-init-tool [OPTIONS]
 
 Options:
-  -n, --name <NAME>     项目名称（非交互模式下必填）
-  -l, --lang <LANG>     技术栈，可重复或用逗号分隔
-  -d, --dir <DIR>       在指定父目录下创建项目，默认当前目录
-  -y, --yes             跳过确认，直接执行
-      --force           目标目录已存在且非空时仍然继续
-      --dry-run         只打印计划，不写文件、不执行命令
-      --git             初始化 git 仓库
-      --verbose         显示命令的完整输出
-      --list-langs      列出支持的技术栈后退出
-  -h, --help            打印帮助
-  -V, --version         打印版本
+  -n, --name <NAME>      项目名称（非交互模式下必填）
+  -l, --lang <LANG>      技术栈，可重复或用逗号分隔
+  -d, --dir <DIR>        在指定父目录下创建项目，默认当前目录
+  -y, --yes              跳过确认，直接执行
+      --force            目标目录已存在且非空时仍然继续
+      --dry-run          只打印计划，不写文件、不执行命令
+      --git              初始化 git 仓库
+      --verbose          显示命令的完整输出
+      --list-langs       列出支持的技术栈后退出
+      --pm <LANG=PM>     覆盖包管理器，如 python=poetry、java=maven、js=npm
+      --config <FILE>    使用指定的配置文件（不再读取默认位置）
+      --no-config        忽略所有配置文件
+      --init-config      将默认配置写入用户配置目录后退出
+      --show-config      显示生效的包管理器与配置文件后退出
+  -h, --help             打印帮助
+  -V, --version          打印版本
 ```
 
 技术栈标识符：`python`、`rust`、`go`、`java`、`js`、`ts`、`csharp`，并接受 `py`、`rs`、`golang`、`javascript`、`node`、`typescript`、`c#`、`cs`、`dotnet` 等别名。
+
+`--pm` 的语言名接受 `python`/`py`、`java`、`javascript`/`js`/`node`/`typescript`/`ts`；包管理器名见上一节。
 
 ## 行为细节
 
@@ -137,9 +224,9 @@ Options:
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 全部成功（或 dry-run 完成、用户主动取消确认） |
-| `1` | 部分技术栈失败，或其他运行时错误 |
-| `2` | 命令行参数错误（clap 返回） |
+| `0` | 全部成功（或 dry-run / show-config / init-config 完成、用户主动取消确认） |
+| `1` | 部分技术栈失败，或配置/参数等运行时错误 |
+| `2` | 命令行参数错误（clap 返回，例如未知的 `--lang` 值） |
 | `130` | 用户按 `Esc` / `Ctrl+C` 取消 |
 
 ### 非 TTY 环境
@@ -153,25 +240,26 @@ stdin 或 stdout 不是终端时不会发起交互提问：
 
 ```text
 src/
-├── main.rs           # 入口：参数解析、目标目录检查、计划展示、汇总输出
+├── main.rs           # 入口：参数解析、配置加载、目标目录检查、计划展示、汇总输出
 ├── cli.rs            # clap 命令行定义
+├── config.rs         # 包管理器枚举、配置文件读取/合并、--pm 解析
 ├── lang.rs           # 技术栈枚举、标识符、依赖说明
 ├── name.rs           # 项目名校验与标识符派生（snake/kebab/pascal/java 包名）
 ├── prompt.rs         # inquire 交互提问
 ├── exec.rs           # 命令执行、文件写入、dry-run、缺失工具报错
 └── scaffold/
     ├── mod.rs        # 计划模型、README/.gitignore 生成、执行与统计
-    ├── python.rs
+    ├── python.rs     # uv / Poetry / PDM
     ├── rust.rs
     ├── go.rs
-    ├── java.rs
-    ├── javascript.rs
+    ├── java.rs       # Gradle / Maven
+    ├── javascript.rs # pnpm / npm / yarn / bun
     └── csharp.rs
 tests/
 └── cli.rs            # 端到端 CLI 测试（不依赖真实工具链）
 ```
 
-新增一门语言只需要：在 `lang.rs` 添加枚举项，在 `scaffold/` 下实现 `Scaffolder` trait，并在 `scaffold/mod.rs` 的分发函数里注册。
+新增一门语言：在 `lang.rs` 添加枚举项，在 `scaffold/` 下实现 `Scaffolder` trait，并在 `scaffold/mod.rs` 的分发函数里注册。新增包管理器：在 `config.rs` 的对应枚举里加一项，然后在相应 `scaffold` 模块里处理它的生成方式与命令。
 
 ## 开发
 
@@ -181,7 +269,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-测试分两层：单元测试覆盖名称校验、标识符派生、`.gitignore` 合并、计划构建等；`tests/cli.rs` 通过真实二进制验证参数、模板落盘、`--force`、dry-run 等行为，不会调用 uv/cargo/go/dotnet。
+测试分三层：单元测试覆盖名称校验、标识符派生、配置解析/优先级、`.gitignore` 合并、计划构建；`tests/cli.rs` 通过真实二进制验证参数、模板落盘、`--force`、dry-run、配置文件与 `--pm` 覆盖，不会调用 uv/cargo/go/dotnet 等外部工具。新增的包管理器分支另外做过真实工具链验证（见下）。
 
 ## 与旧版 Python 实现的差异
 
@@ -190,12 +278,14 @@ cargo test
 | 完成度 | `main.py` 只做了名称校验和部分问答，创建目录、各语言初始化均未实现 | 六种技术栈全部可用 |
 | 创建位置 | 工具自身所在目录 | 当前工作目录，可用 `--dir` 指定 |
 | 非交互 | 不支持 | `-n` / `-l` / `--yes` / `--dry-run` |
-| 工具检查 | 在 Rust 分支里检查 `uv`（逻辑错误） | 按实际要执行的命令报错并给出安装提示 |
+| 包管理器 | 固定检查 `uv`（且在 Rust 分支里，逻辑错误） | 默认现代方案，可用配置文件或 `--pm` 切换 |
+| 工具检查 | 无 | 按实际要执行的命令报错并给出安装提示 |
 | 目录冲突 | 只打印「目录存在」 | 默认拒绝，`--force` 显式放行且不覆盖文件 |
 
 ## 已知限制
 
-- Java 模板不包含 Gradle Wrapper，需要系统已安装 Gradle 8+；首次构建会生成 `.gradle/` 缓存。
+- Java 模板不包含 Gradle Wrapper / Maven Wrapper，需要系统已安装 Gradle 8+ 或 Maven 3.9+；首次构建会下载依赖并生成缓存目录。
 - C# 需要的是 .NET SDK，仅有运行时无法执行 `dotnet new`。
 - 多语言共用一个目录，官方工具各自生成自己的文件；除 JS/TS 外目前没有其他已知文件冲突。
+- 包管理器验证情况：uv、cargo、go、Java（Gradle 与 Maven）、Poetry、PDM、pnpm、npm 已用真实工具链跑通；Yarn 和 Bun 目前只切换命令与文档，未在本机实机验证。
 - 主要在 Linux 上开发和验证，macOS/Windows 未做实际测试。
