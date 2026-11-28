@@ -1,5 +1,8 @@
 # project-init-tool
 
+[![CI](https://github.com/EzraX21/project_init_tool/actions/workflows/ci.yml/badge.svg)](https://github.com/EzraX21/project_init_tool/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/EzraX21/project_init_tool?display_name=tag)](https://github.com/EzraX21/project_init_tool/releases/latest)
+
 交互式多语言项目脚手架工具。用 Rust 重写了原先的 Python 版本，支持一次选择多种技术栈，在同一个项目目录里生成对应的骨架。每种语言默认使用最现代的包管理器（对标 cargo 的一体化体验），也可以按项目或按次切换。
 
 ```text
@@ -19,22 +22,98 @@ $ project-init-tool
 
 - **交互式创建**：项目名称、技术栈多选、创建前确认，全部中文提示。
 - **非交互式创建**：`-n` / `-l` / `--dir` / `--yes`，适合脚本和 CI。
+- **短命令**：安装后同时提供 `project-init-tool` 和 `pit`，功能完全一致。
 - **包管理器可选**：默认 Python→uv、Java→Gradle、JavaScript/TypeScript→pnpm；可用 `--pm` 临时覆盖，或写进配置文件长期生效。
 - **官方工具优先**：Python 用 `uv init`，Rust 用 `cargo init`，Go 用 `go mod init`，C# 用 `dotnet new console`；Java、JavaScript/TypeScript 以及 Poetry/PDM 使用内置模板。
 - **失败可恢复**：某个技术栈初始化失败（例如没装工具链）不会中断其他技术栈，结束时汇总并以非 0 退出。
 - **不破坏已有内容**：目标目录非空时默认拒绝；`--force` 继续，但已存在的文件一律跳过，`.gitignore` 采用合并而不是覆盖。
 - **预演**：`--dry-run` 只打印计划，不写文件、不执行命令。
 - **可选 Git**：`--git` 在生成完成后 `git init`。
+- **自动发布**：推 `v*` tag 触发多平台构建，产出 zip + SHA256SUMS 并发布到 GitHub Releases。
 
 ## 安装
 
-```bash
-# 直接安装到 ~/.cargo/bin
-cargo install --path .
+### 一键安装（推荐）
 
-# 或者构建后使用 target/release/project-init-tool
+```bash
+curl -fsSL https://raw.githubusercontent.com/EzraX21/project_init_tool/main/install.sh | sh
+```
+
+脚本会识别 Linux/macOS 与架构，从最新 Release 下载 zip，校验 SHA256 后安装。默认安装目录：有 `/usr/local/bin` 写权限时用它，否则用 `~/.local/bin`。安装后同时可用：
+
+```bash
+project-init-tool --version
+pit --version
+```
+
+可选环境变量（写在 `sh` 前面，而不是 `curl` 前面）：
+
+```bash
+# 安装固定版本
+curl -fsSL https://raw.githubusercontent.com/EzraX21/project_init_tool/main/install.sh | PIT_VERSION=0.1.0 sh
+
+# 安装到自定义目录
+curl -fsSL https://raw.githubusercontent.com/EzraX21/project_init_tool/main/install.sh | PIT_INSTALL_DIR="$HOME/bin" sh
+```
+
+| 变量 | 说明 | 默认 |
+| --- | --- | --- |
+| `PIT_VERSION` | 安装指定版本，可带或不带 `v` | `latest` |
+| `PIT_INSTALL_DIR` | 安装目录 | `/usr/local/bin` 或 `~/.local/bin` |
+| `PIT_BASE_URL` | 覆盖下载地址（镜像、离线测试） | GitHub Releases |
+| `PIT_REPO` | 覆盖仓库 | `EzraX21/project_init_tool` |
+
+Windows（PowerShell，x64）：
+
+```powershell
+irm https://raw.githubusercontent.com/EzraX21/project_init_tool/main/install.ps1 | iex
+```
+
+默认安装到 `%LOCALAPPDATA%\project-init-tool\bin`，并写入用户 PATH（新终端生效）。目前只提供 x64 构建。
+
+### 从源码
+
+```bash
+cargo install --path .        # 同时安装 project-init-tool 与 pit
+# 或者
 cargo build --release
 ```
+
+### 手动下载
+
+从 [Releases](https://github.com/EzraX21/project_init_tool/releases/latest) 下载对应平台的 zip，解压后把 `project-init-tool` 和 `pit` 放进 PATH 中的目录即可。
+
+## CI / CD 与发布
+
+- **CI**：push 到 `main` 或提交 PR 时运行 `fmt`、`clippy`、`test`，测试覆盖 Linux、macOS、Windows。
+- **CD**：推送 `v*` tag 时自动构建并发布 GitHub Release。
+
+发布产物命名：
+
+```text
+project-init-tool-<version>-<target>.zip
+```
+
+| target | 平台 |
+| --- | --- |
+| `x86_64-unknown-linux-musl` | Linux x86_64（静态链接，兼容多数发行版） |
+| `aarch64-unknown-linux-musl` | Linux arm64 |
+| `x86_64-apple-darwin` | macOS Intel |
+| `aarch64-apple-darwin` | macOS Apple Silicon |
+| `x86_64-pc-windows-msvc` | Windows x64 |
+
+每个 zip 内含 `project-init-tool`、`pit`、`README.md`、`project-init.toml`；Release 同时提供 `SHA256SUMS`、`install.sh`、`install.ps1`。
+
+发布流程：
+
+```bash
+# 1. 修改 Cargo.toml 中的 version
+# 2. 提交并推送
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+tag 与 `Cargo.toml` 版本不一致时，发布工作流会直接失败。
 
 ## 使用
 
@@ -240,7 +319,9 @@ stdin 或 stdout 不是终端时不会发起交互提问：
 
 ```text
 src/
-├── main.rs           # 入口：参数解析、配置加载、目标目录检查、计划展示、汇总输出
+├── lib.rs            # 命令实现与 run_cli 入口
+├── main.rs           # project-init-tool 入口
+├── bin/pit.rs        # pit 短命令入口
 ├── cli.rs            # clap 命令行定义
 ├── config.rs         # 包管理器枚举、配置文件读取/合并、--pm 解析
 ├── lang.rs           # 技术栈枚举、标识符、依赖说明
@@ -257,6 +338,11 @@ src/
     └── csharp.rs
 tests/
 └── cli.rs            # 端到端 CLI 测试（不依赖真实工具链）
+.github/workflows/
+├── ci.yml            # fmt / clippy / test（Linux、macOS、Windows）
+└── release.yml       # tag 触发多平台构建、zip、SHA256SUMS、Release
+install.sh            # Linux / macOS 一键安装
+install.ps1           # Windows 一键安装
 ```
 
 新增一门语言：在 `lang.rs` 添加枚举项，在 `scaffold/` 下实现 `Scaffolder` trait，并在 `scaffold/mod.rs` 的分发函数里注册。新增包管理器：在 `config.rs` 的对应枚举里加一项，然后在相应 `scaffold` 模块里处理它的生成方式与命令。
@@ -268,6 +354,8 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+CI 会执行同样的命令；发布前可以用本地脚本验证安装包（先 `cargo build --release`，再按 `.github/workflows/release.yml` 的打包步骤造 zip 和 `SHA256SUMS`，用 `PIT_BASE_URL=file://... sh install.sh` 安装到临时目录）。
 
 测试分三层：单元测试覆盖名称校验、标识符派生、配置解析/优先级、`.gitignore` 合并、计划构建；`tests/cli.rs` 通过真实二进制验证参数、模板落盘、`--force`、dry-run、配置文件与 `--pm` 覆盖，不会调用 uv/cargo/go/dotnet 等外部工具。新增的包管理器分支另外做过真实工具链验证（见下）。
 
@@ -288,4 +376,6 @@ cargo test
 - C# 需要的是 .NET SDK，仅有运行时无法执行 `dotnet new`。
 - 多语言共用一个目录，官方工具各自生成自己的文件；除 JS/TS 外目前没有其他已知文件冲突。
 - 包管理器验证情况：uv、cargo、go、Java（Gradle 与 Maven）、Poetry、PDM、pnpm、npm 已用真实工具链跑通；Yarn 和 Bun 目前只切换命令与文档，未在本机实机验证。
-- 主要在 Linux 上开发和验证，macOS/Windows 未做实际测试。
+- Windows 安装脚本目前只支持 x64，未提供 arm64 构建。
+- macOS 下载的二进制没有签名，首次运行如被 Gatekeeper 拦截，可执行 `xattr -d com.apple.quarantine /path/to/project-init-tool`。
+- 主要在 Linux 上开发和验证，macOS/Windows 的 CI 会跑测试，但未做人工实机验证。
