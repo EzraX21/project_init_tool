@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 description = "交互式多语言项目脚手架工具"
+repository = "https://github.com/EzraX21/project_init_tool"
 keywords = ["cli", "scaffold", "project", "init"]
 categories = ["command-line-utilities", "development-tools"]
 

@@ -468,3 +468,16 @@ fn show_config_marks_explicit_file() {
     assert!(text.contains("显式指定"));
     assert!(text.contains("maven"));
 }
+
+#[test]
+fn pit_alias_shares_the_same_entrypoint() {
+    let dir = TestDir::new("pit-alias");
+    let output = Command::new(env!("CARGO_BIN_EXE_pit"))
+        .args(["--version"])
+        .current_dir(dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join(".xdg-config"))
+        .output()
+        .expect("无法启动 pit");
+    assert!(output.status.success());
+    assert!(stdout(&output).contains("project-init-tool"));
+}
